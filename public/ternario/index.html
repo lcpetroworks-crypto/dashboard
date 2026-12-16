@@ -282,19 +282,28 @@ function load(){
   }catch(e){}
   return freshWS();
 }
-let online=false,syncCache={p:{},d:{}},syncTimer=null,syncing=false,dirty=false,serverStamp=null; // estado do espelho online (ver abaixo)
+let online=false,syncCache={p:{},d:{}},syncTimer=null,syncing=false,dirty=false,serverStamp=null,apagarD=new Set(),apagarP=new Set(); // apagar*: excluídos pelos botões // estado do espelho online (ver abaixo)
 // ---------- history (undo / redo) ----------
 let hist=[],future=[],lastSnap=JSON.stringify(WS),lastPushT=0;
 function save(){const snap=JSON.stringify(WS);
   if(snap!==lastSnap){const now=Date.now();if(now-lastPushT>400){hist.push(lastSnap);if(hist.length>80)hist.shift();future=[]}lastPushT=now;lastSnap=snap}
   try{localStorage.setItem(KEY,snap)}catch(e){}updateHistBtns();scheduleSync()}
-function restoreSnap(snap){WS=JSON.parse(snap);WS.projects=WS.projects.map(normProj);WS.curP=Math.min(WS.curP||0,WS.projects.length-1);WS.curD=Math.min(WS.curD||0,proj().diagrams.length-1);P=proj().diagrams[WS.curD];lastSnap=snap;lastPushT=0;initUI()}
+// desfazer/refazer só mexe no CONTEÚDO dos diagramas e projetos que existem agora: nunca cria nem apaga nenhum
+// (antes, voltar a um estado anterior apagava do banco os diagramas criados depois dele)
+function restoreSnap(snap){const old=JSON.parse(snap);
+  // casa pelo id do banco; sem id (ainda não salvo), pela mesma posição no mesmo projeto
+  const byId=new Map(),pById=new Map();
+  (old.projects||[]).forEach((p,i)=>{if(p.id!=null)pById.set(p.id,p);pById.set("p"+i,p);(p.diagrams||[]).forEach((d,j)=>{if(d.id!=null)byId.set(d.id,d);byId.set("p"+i+"d"+j,d)})});
+  WS.projects.forEach((p,i)=>{const op=(p.id!=null?pById.get(p.id):undefined)??pById.get("p"+i);if(op&&(op.id==null||op.id===p.id)&&typeof op.name==="string")p.name=op.name;
+    p.diagrams.forEach((d,j)=>{const od=(d.id!=null?byId.get(d.id):undefined)??byId.get("p"+i+"d"+j);if(!od||(od.id!=null&&od.id!==d.id))return;
+      const n=normalize(JSON.parse(JSON.stringify(od)));Object.keys(d).forEach(k=>{if(k!=="id")delete d[k]});Object.assign(d,n,d.id!=null?{id:d.id}:{})})});
+  P=proj().diagrams[WS.curD];lastSnap=JSON.stringify(WS);lastPushT=0;initUI()}
 function undoAll(){if(!hist.length)return;future.push(lastSnap);restoreSnap(hist.pop());status("Desfeito")}
 function redoAll(){if(!future.length)return;hist.push(lastSnap);restoreSnap(future.pop());status("Refeito")}
 function updateHistBtns(){$("btnUndoAll").disabled=!hist.length;$("btnRedoAll").disabled=!future.length}
 $("btnUndoAll").addEventListener("click",undoAll);$("btnRedoAll").addEventListener("click",redoAll);
-document.addEventListener("keydown",e=>{if(!(e.ctrlKey||e.metaKey))return;const k=e.key.toLowerCase();const inText=e.target&&e.target.tagName==="TEXTAREA";
-  if(k==="z"&&!e.shiftKey&&!inText){e.preventDefault();if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();undoAll()}
+document.addEventListener("keydown",e=>{if(!(e.ctrlKey||e.metaKey))return;const k=e.key.toLowerCase();const t=e.target;const inText=!!t&&(/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)||t.isContentEditable);
+  if(k==="z"&&!e.shiftKey&&!inText){e.preventDefault();undoAll()}
   else if((k==="y"||(k==="z"&&e.shiftKey))&&!inText){e.preventDefault();redoAll()}});
 function proj(){return WS.projects[WS.curP]}
 let P=proj().diagrams[WS.curD];
@@ -600,12 +609,12 @@ let undo=null,pendingDel=null;
 function askDelete(msg,fn){pendingDel=fn;$("confirmMsg").textContent=msg;$("confirmBox").hidden=false;$("confirmYes").focus()}
 $("confirmYes").addEventListener("click",()=>{const f=pendingDel;pendingDel=null;$("confirmBox").hidden=true;if(f)f()});
 $("confirmNo").addEventListener("click",()=>{pendingDel=null;$("confirmBox").hidden=true});
-$("btnUndo").addEventListener("click",()=>{if(!undo)return;if(undo.kind==="proj"){WS.projects.splice(Math.min(undo.at,WS.projects.length),0,undo.item);WS.curP=Math.min(undo.at,WS.projects.length-1);WS.curD=0}else{proj().diagrams.splice(Math.min(undo.at,proj().diagrams.length),0,undo.item);WS.curD=Math.min(undo.at,proj().diagrams.length-1)}P=proj().diagrams[WS.curD];undo=null;$("btnUndo").hidden=true;initUI();status("Exclusão desfeita")});
+$("btnUndo").addEventListener("click",()=>{if(!undo)return;if(undo.item.id!=null){if(undo.kind==="proj")apagarP.delete(undo.item.id);else apagarD.delete(undo.item.id)}if(undo.kind==="proj"){WS.projects.splice(Math.min(undo.at,WS.projects.length),0,undo.item);WS.curP=Math.min(undo.at,WS.projects.length-1);WS.curD=0}else{proj().diagrams.splice(Math.min(undo.at,proj().diagrams.length),0,undo.item);WS.curD=Math.min(undo.at,proj().diagrams.length-1)}P=proj().diagrams[WS.curD];undo=null;$("btnUndo").hidden=true;initUI();status("Exclusão desfeita")});
 $("btnRestoreLuciane").addEventListener("click",()=>{const ex=example();ex.name="DL1";let pr=WS.projects.find(x=>x.name==="Mestrado Luciane");if(!pr){pr={name:"Mestrado Luciane",diagrams:[]};WS.projects.push(pr)}pr.diagrams.push(ex);WS.curP=WS.projects.indexOf(pr);WS.curD=pr.diagrams.length-1;P=ex;initUI();status("Projeto Mestrado Luciane recriado com DL1")});
-$("btnDelProj").addEventListener("click",()=>askDelete(`Realmente deseja excluir o projeto "${proj().name}" com ${proj().diagrams.length} diagrama(s)? A exclusão pode ser desfeita até a próxima exclusão.`,()=>{undo={kind:"proj",item:proj(),at:WS.curP};$("btnUndo").hidden=false;if(WS.projects.length<=1){WS.projects=[{name:"Projeto 1",diagrams:[blank("Diagrama 1")]}]}else WS.projects.splice(WS.curP,1);WS.curP=Math.max(0,Math.min(WS.curP,WS.projects.length-1));WS.curD=0;P=proj().diagrams[0];initUI();status("Projeto excluído")}));
+$("btnDelProj").addEventListener("click",()=>askDelete(`Realmente deseja excluir o projeto "${proj().name}" com ${proj().diagrams.length} diagrama(s)? A exclusão pode ser desfeita até a próxima exclusão.`,()=>{undo={kind:"proj",item:proj(),at:WS.curP};if(proj().id!=null)apagarP.add(proj().id);$("btnUndo").hidden=false;if(WS.projects.length<=1){WS.projects=[{name:"Projeto 1",diagrams:[blank("Diagrama 1")]}]}else WS.projects.splice(WS.curP,1);WS.curP=Math.max(0,Math.min(WS.curP,WS.projects.length-1));WS.curD=0;P=proj().diagrams[0];initUI();status("Projeto excluído")}));
 $("moveTo").addEventListener("change",()=>{const t=+$("moveTo").value;if($("moveTo").value===""||t===WS.curP)return;const ds=proj().diagrams;ds.splice(WS.curD,1);if(!ds.length)ds.push(blank("Diagrama 1"));WS.projects[t].diagrams.push(P);WS.curP=t;WS.curD=WS.projects[t].diagrams.length-1;initUI();status("Diagrama movido para "+WS.projects[t].name)});
 $("btnDup").addEventListener("click",()=>{const c=normalize(JSON.parse(JSON.stringify(P)));c.name=(P.name||"Diagrama")+" (cópia)";proj().diagrams.splice(WS.curD+1,0,c);WS.curD++;P=c;initUI();status("Diagrama duplicado")});
-$("btnDelDiag").addEventListener("click",()=>askDelete(`Realmente deseja excluir o diagrama "${P.name}" do projeto "${proj().name}"?`,()=>{const ds=proj().diagrams;undo={kind:"diag",item:P,at:WS.curD};$("btnUndo").hidden=false;if(ds.length<=1){P=blank("Diagrama 1");proj().diagrams=[P];WS.curD=0}else{ds.splice(WS.curD,1);WS.curD=Math.max(0,WS.curD-1);P=ds[WS.curD]}initUI();status("Diagrama excluído")}));
+$("btnDelDiag").addEventListener("click",()=>askDelete(`Realmente deseja excluir o diagrama "${P.name}" do projeto "${proj().name}"?`,()=>{const ds=proj().diagrams;undo={kind:"diag",item:P,at:WS.curD};if(P.id!=null)apagarD.add(P.id);$("btnUndo").hidden=false;if(ds.length<=1){P=blank("Diagrama 1");proj().diagrams=[P];WS.curD=0}else{ds.splice(WS.curD,1);WS.curD=Math.max(0,WS.curD-1);P=ds[WS.curD]}initUI();status("Diagrama excluído")}));
 
 // ---------- tabs ----------
 const tabs=[["tabT","paneT"],["tabP","paneP"],["tabD","paneD"]];
@@ -663,10 +672,12 @@ async function api(method,path,body){if(BRIDGE){try{return await BRIDGE(method,p
   if(r.status===404)throw Object.assign(new Error("404 "+path),{status:404});if(!r.ok)throw new Error(method+" "+path+" → "+r.status);return r.status===204?null:r.json()}
 function diagData(d){const o=Object.assign({},d);delete o.id;return o}
 function projectsFromServer(w){return w.projects.map(p=>normProj({id:p.id,name:p.name,diagrams:p.diagrams.map(d=>Object.assign(normalize(d.data||{}),{id:d.id,name:d.name}))}))}
-function fillCache(){syncCache={p:{},d:{}};WS.projects.forEach((p,i)=>{if(p.id)syncCache.p[p.id]=JSON.stringify({name:p.name,position:i});p.diagrams.forEach((d,j)=>{if(d.id)syncCache.d[d.id]=JSON.stringify({name:d.name,project_id:p.id,position:j,data:diagData(d)})})})}
+// o cache guarda a posição que está no BANCO: posições repetidas ou com buraco (de duas janelas abertas) são regravadas na próxima sincronização
+function fillCache(w){const pos={p:{},d:{}};if(w)w.projects.forEach(p=>{pos.p[p.id]=p.position;(p.diagrams||[]).forEach(d=>{pos.d[d.id]=d.position})});
+  syncCache={p:{},d:{}};WS.projects.forEach((p,i)=>{if(p.id)syncCache.p[p.id]=JSON.stringify({name:p.name,position:p.id in pos.p?pos.p[p.id]:i});p.diagrams.forEach((d,j)=>{if(d.id)syncCache.d[d.id]=JSON.stringify({name:d.name,project_id:p.id,position:d.id in pos.d?pos.d[d.id]:j,data:diagData(d)})})})}
 function adoptServer(w){const curPid=proj().id,curDid=P.id;WS.projects=projectsFromServer(w);serverStamp=w.updated_at;
   let pi=WS.projects.findIndex(p=>p.id===curPid);if(pi<0)pi=0;WS.curP=pi;let di=proj().diagrams.findIndex(d=>d.id===curDid);WS.curD=di<0?0:di;P=proj().diagrams[WS.curD];
-  fillCache();lastSnap=JSON.stringify(WS);try{localStorage.setItem(KEY,lastSnap)}catch(e){}hist=[];future=[];initUI()}
+  fillCache(w);lastSnap=JSON.stringify(WS);try{localStorage.setItem(KEY,lastSnap)}catch(e){}hist=[];future=[];initUI()}
 async function connect(){if(!API)return;let h;try{h=await api("GET","/health")}catch(e){if(BRIDGE){setBadge("err","● "+(e.message||"sem acesso ao banco"))}return}
   if(h&&h.podeEditar===false){somenteLeitura=true;online=true;try{const w=await api("GET","/workspace");if(w.projects.length)adoptServer(w)}catch(e){}
     setBadge("busy","● somente leitura (alterações não são salvas no banco)");setInterval(pollServer,15000);return}
@@ -687,9 +698,14 @@ async function syncNow(){if(!online||syncing)return;syncing=true;dirty=false;set
         if(!d.id){const r=await api("POST","/projects/"+p.id+"/diagrams",rec2);d.id=r.id}
         else if(syncCache.d[d.id]!==k2){try{await api("PUT","/diagrams/"+d.id,rec2)}catch(e){if(e.status===404){const r=await api("POST","/projects/"+p.id+"/diagrams",rec2);d.id=r.id}else throw e}}
         syncCache.d[d.id]=k2;seenD.add(d.id)}}
-    for(const id of Object.keys(syncCache.d))if(!seenD.has(+id)){await api("DELETE","/diagrams/"+id);delete syncCache.d[id]}
-    for(const id of Object.keys(syncCache.p))if(!seenP.has(+id)){await api("DELETE","/projects/"+id);delete syncCache.p[id]}
-    const w=await api("GET","/workspace");serverStamp=w.updated_at;
+    // só apaga no banco o que foi excluído de propósito (botões Excluir); o que sumir da lista por outro motivo fica no banco e volta
+    let sumiu=false;
+    for(const id of Object.keys(syncCache.d))if(!seenD.has(+id)){const pid=JSON.parse(syncCache.d[id]).project_id;
+      if(apagarP.has(pid)){/* sai junto com o projeto */}else if(apagarD.has(+id))await api("DELETE","/diagrams/"+id);else{sumiu=true;console.warn("diagrama "+id+" sumiu da lista sem ser excluído: não apago no banco")}
+      delete syncCache.d[id];apagarD.delete(+id)}
+    for(const id of Object.keys(syncCache.p))if(!seenP.has(+id)){if(apagarP.has(+id))await api("DELETE","/projects/"+id);else{sumiu=true;console.warn("projeto "+id+" sumiu da lista sem ser excluído: não apago no banco")}
+      delete syncCache.p[id];apagarP.delete(+id)}
+    const w=await api("GET","/workspace");serverStamp=sumiu?null:w.updated_at;   // null: a próxima conferência (15 s) traz de volta o que sumiu
     if(!dirty){lastSnap=JSON.stringify(WS);try{localStorage.setItem(KEY,lastSnap)}catch(e){}}
     setBadge("ok","● online · salvo no banco LC PETRO")}
   catch(e){setBadge("err","● erro ao salvar no servidor (dados guardados no navegador)");console.warn(e)}
